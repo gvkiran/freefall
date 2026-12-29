@@ -17,12 +17,30 @@ pub struct Frame {
 }
 
 pub trait Capture {
+    /// Re-read the display layout before bounds are used for a frame
+    /// (#748). Default: no-op for backends that already read live
+    /// coordinates (X11) or cannot change (portal snapshots). The session
+    /// calls this at the top of every capture cycle.
+    fn refresh(&mut self) {}
     fn displays(&self) -> Vec<DisplayInfo>;
     /// `[x, y, w, h]` of a display in global points.
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
     /// Top-level windows with their owning process (for Private mode).
     fn windows(&self) -> Vec<WindowInfo>;
-    /// Capture what `plan` allows: its region, masked to `plan.keep` when set.
+    /// On-screen windows of password managers (`privacy::is_password_manager`),
+    /// `[x, y, w, h]` in global points: `grab` blacks them out when the plan
+    /// lists them. Default: none, for a backend that cannot list windows
+    /// (the Wayland portal hands over finished frames).
+    fn password_manager_windows(&self) -> Vec<[f64; 4]> {
+        Vec::new()
+    }
+    /// Private mode: password manager windows when only `target_pid`'s own
+    /// windows can cover its vaults. Default: same as `password_manager_windows`.
+    fn password_manager_windows_for(&self, _target_pid: Option<u32>) -> Vec<[f64; 4]> {
+        self.password_manager_windows()
+    }
+    /// Capture what `plan` allows: its region, masked to `plan.keep` when set,
+    /// with `plan.hide` blacked out (`privacy::black_out`) before encoding.
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
@@ -45,9 +63,25 @@ pub trait Accessibility {
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
 }
 
+/// What a typed text line's read-back told (`observed.verified`, public #3454).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypedCheck {
+    /// A fresh read of the target control shows the typed text.
+    Verified,
+    /// The text went out, but nothing showed that it arrived; the reason is
+    /// `observed.unverified` (a short code, never field or typed text).
+    Unverified(&'static str),
+}
+
 pub trait Input {
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;
+    /// The read-back of the text the last `post` typed: `None` when it typed
+    /// none, when the target is a password field (never read), or when this
+    /// backend does not read typed text back. Taken once per post.
+    fn take_typed_check(&mut self) -> Option<TypedCheck> {
+        None
+    }
     /// Post events. Background mode delivers to `target` only (no pointer
     /// takeover); drive mode posts system input. Returns `observed.via`.
     fn post(

@@ -13,7 +13,7 @@ import pytest
 
 from freefall.providers.fake import FakeProvider
 from freefall.tasks.routines import Routine
-from test_routine_steps import BUTTON, FIELD
+from test_routine_steps import BUTTON, FIELD, SEND
 from test_routines import app
 
 RISKY_BUTTONS = ["Send", "Delete", "Buy now", "Purchase", "Pay", "Place order", "Sign in", "Log in"]
@@ -50,6 +50,8 @@ def test_a_yes_given_while_recording_is_not_saved_and_replay_asks_again(tmp_path
             planner = FakeProvider(script=['press #3\ndone "sent"\n'])
             monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
             first.approve = True
+            # The press sent the report: the screen changes (public #1297: done needs a change).
+            first.after = lambda c: c.frame(FIELD, BUTTON, SEND, color="black")
             done = await first.ask("Send the weekly report")
             assert len(first.data("confirm.request")) == 1
             saved = done["routine"]
@@ -108,5 +110,35 @@ def test_esc_twice_during_a_replay_stops_before_the_next_step(tmp_path, monkeypa
             await asyncio.sleep(0.05)
             assert client.lines == ['type #1 "Jev"']  # the press never went out
             assert client.data("task.updated")[-1]["state"] == "stopped"
+
+    asyncio.run(run())
+
+
+def test_a_step_stopped_before_it_was_sent_ends_the_replay(tmp_path, monkeypatch):
+    """A stop that lands between the gate and the send leaves the line unsent:
+    the replay must not move on to the next step or report done (public #1219)."""
+    from freefall.act.executor import ExecResult
+    from freefall.brain.loop import STOPPED_BEFORE_SEND
+    from freefall.server.dispatch import WireSink
+
+    real = WireSink.execute
+    stopped = []
+
+    async def execute(self, cmd, frame):
+        if not stopped:
+            stopped.append(cmd)
+            return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
+        return await real(self, cmd, frame)
+
+    monkeypatch.setattr(WireSink, "execute", execute)
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            await client.register()  # type into Search, then press Search
+            done = await client.ask()
+            assert done["state"] == "stopped"
+            assert [e["code"] for e in client.data("error")] == ["stopped"]
+            assert [c.raw for c in stopped] == ['type #1 "Jev"']
+            assert client.lines == []  # the press never ran after the unsent type
 
     asyncio.run(run())
